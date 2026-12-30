@@ -50,6 +50,7 @@ pub struct Params {
     pub expand_tabs: bool,
     pub ignore_tab_expansion: bool,
     pub suppress_blank_empty: bool,
+    pub strip_trailing_cr: bool,
     pub tabsize: usize,
     pub width: usize,
     pub missing_file: MissingFile,
@@ -105,6 +106,7 @@ impl Default for Params {
             expand_tabs: false,
             ignore_tab_expansion: false,
             suppress_blank_empty: false,
+            strip_trailing_cr: false,
             tabsize: 8,
             width: 130,
             missing_file: MissingFile::default(),
@@ -355,6 +357,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.suppress_blank_empty = true;
             continue;
         }
+        if param == "--strip-trailing-cr" {
+            params.strip_trailing_cr = true;
+            continue;
+        }
         if param == "--normal" {
             if format.is_some() && format != Some(Format::Normal) {
                 return Err(conflicting_output_style(&params.executable));
@@ -479,14 +485,16 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
     let mut from_path: PathBuf = PathBuf::from(&params.from);
     let mut to_path: PathBuf = PathBuf::from(&params.to);
 
-    // Symbolic links that are not followed are compared like files.
+    // Anything that exists and is not a directory, such as a device or a
+    // FIFO, is compared like a file, and so are symbolic links that are not
+    // followed.
     let is_file = |path: &Path| {
-        if params.no_dereference {
+        let metadata = if params.no_dereference {
             path.symlink_metadata()
-                .is_ok_and(|metadata| !metadata.is_dir())
         } else {
-            path.is_file()
-        }
+            path.metadata()
+        };
+        metadata.is_ok_and(|metadata| !metadata.is_dir())
     };
     if from_path.is_dir() && is_file(&to_path) {
         let name = directory_entry(&from_path, to_path.file_name().unwrap(), &params);
@@ -835,6 +843,7 @@ mod tests {
         &["--ignore-tab-expansion", "foo", "bar"],
         Params { ignore_tab_expansion: true, ..foo_bar() },
     )]
+    #[case::strip_trailing_cr(&["--strip-trailing-cr", "foo", "bar"], Params { strip_trailing_cr: true, ..foo_bar() })]
     #[case::tabsize_separate(&["--tabsize", "42", "foo", "bar"], Params { tabsize: 42, ..foo_bar() })]
     #[case::tabsize_equals(&["--tabsize=42", "foo", "bar"], Params { tabsize: 42, ..foo_bar() })]
     #[case::width_short_separate(&["-W", "100", "foo", "bar"], Params { width: 100, ..foo_bar() })]

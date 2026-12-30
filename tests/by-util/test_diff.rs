@@ -414,6 +414,24 @@ fn stdin_is_directory() {
         .stdout_is("1c1\n< alpha\n---\n> beta\n");
 }
 
+// Standard input that is not a directory can't be compared with a directory.
+#[rstest]
+#[case::stdin_first(&["-", "dir"])]
+#[case::stdin_second(&["dir", "-"])]
+#[case::brief(&["-q", "dir", "-"])]
+#[case::new_file(&["-N", "-", "dir"])]
+fn stdin_compared_with_directory(#[case] args: &[&str]) {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("dir");
+    at.write("dir/notes", "alpha\n");
+    ts.ucmd()
+        .args(args)
+        .pipe_in("alpha\n")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("diff: cannot compare '-' to a directory\n");
+}
+
 const PLAIN: &str = "2c2\n< rain\n---\n> snow\n";
 const COLORED: &str = "\x1b[36m2c2\x1b[0m\n\x1b[31m< rain\x1b[0m\n---\n\x1b[32m> snow\x1b[0m\n";
 
@@ -953,6 +971,33 @@ fn compare_file_to_directory() {
         result.stdout(),
         format!("--- a\tTIMESTAMP\n+++ {da}\tTIMESTAMP\n@@ -1 +1 @@\n-a\n+da\n")
     );
+}
+
+// A directory compared with something that is not a regular file, like a
+// character device, is still compared through its entry of the same name.
+#[cfg(unix)]
+#[test]
+fn compare_device_to_directory() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("d");
+    at.write("d/null", "da\n");
+
+    ts.ucmd()
+        .args(&["d", "/dev/null"])
+        .fails_with_code(1)
+        .stdout_is("1d0\n< da\n");
+
+    ts.ucmd()
+        .args(&["/dev/null", "d"])
+        .fails_with_code(1)
+        .stdout_is("0a1\n> da\n");
+
+    // With -N, a missing entry compares as empty.
+    at.mkdir("empty");
+    ts.ucmd()
+        .args(&["-N", "empty", "/dev/null"])
+        .succeeds()
+        .no_output();
 }
 
 // Regression for #269: the `-y` gutter marker must sit at the middle of the gutter.
@@ -1555,6 +1600,42 @@ fn ignore_tab_expansion() {
 }
 
 #[test]
+fn strip_trailing_cr() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "x\r\ny\r\nz\r\n");
+    at.write("b", "x\ny\nz\n");
+    at.write("c", "x\r\nY\r\nz\r\n");
+
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "a", "b"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd()
+        .args(&["-q", "--strip-trailing-cr", "a", "b"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd().args(&["a", "b"]).fails_with_code(1);
+
+    // The carriage returns are not printed either.
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "c", "b"])
+        .fails_with_code(1)
+        .stdout_is("2c2\n< Y\n---\n> y\n");
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "-u", "-L", "c", "-L", "b", "c", "b"])
+        .fails_with_code(1)
+        .stdout_is("--- c\n+++ b\n@@ -1,3 +1,3 @@\n x\n-Y\n+y\n z\n");
+
+    // Only a carriage return right before a newline is removed.
+    at.write("d", "x\r\r\ny\r");
+    at.write("e", "x\r\ny\r");
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "d", "e"])
+        .fails_with_code(1)
+        .stdout_is("1c1\n< x\r\n---\n> x\n");
+}
+
+#[test]
 fn ignore_tab_expansion_custom_tabsize() {
     let (at, ts) = at_and_ts!();
     at.write("a", "a\tb\n");
@@ -1670,6 +1751,28 @@ fn ifdef_diff_conflict_error() {
         .args(&["-D", "FOO", "-u", "file1", "file2"])
         .fails_with_code(2)
         .stderr_is("diff: conflicting output style options\ndiff: Try 'diff --help' for more information.\n");
+}
+
+// GNU diff refuses to write #ifdef output for two directories: there is no
+// single merged file to write.
+#[rstest]
+#[case::separate(&["-D", "FOO"])]
+#[case::joined(&["-DFOO"])]
+#[case::long(&["--ifdef=FOO"])]
+#[case::recursive(&["-r", "-DFOO"])]
+#[case::brief(&["-q", "-DFOO"])]
+fn ifdef_diff_directories_error(#[case] flags: &[&str]) {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("left");
+    at.mkdir("right");
+    at.write("left/file", "a\n");
+    at.write("right/file", "b\n");
+    ts.ucmd()
+        .args(flags)
+        .args(&["left", "right"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("-D option not supported with directories");
 }
 
 #[test]
